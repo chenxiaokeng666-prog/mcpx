@@ -451,7 +451,11 @@ func loadOpenAPISpec(path string, opts specFetchOptions) (*openapi.Spec, error) 
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) > 0 && trimmed[0] != '{' {
 		var doc any
-		if err := yaml.Unmarshal(data, &doc); err != nil {
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("parsing openapi spec %s: %w", path, err)
+		}
+		if err := rejectExtraDocuments(dec); err != nil {
 			return nil, fmt.Errorf("parsing openapi spec %s: %w", path, err)
 		}
 		if trimmed, err = json.Marshal(jsonCompatible(doc)); err != nil {
