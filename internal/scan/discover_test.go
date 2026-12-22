@@ -1,11 +1,14 @@
 package scan
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseClientConfigShapes(t *testing.T) {
@@ -322,5 +325,69 @@ func TestServerJSONOmitsSecrets(t *testing.T) {
 	}
 	if strings.Contains(string(b), specURL) {
 		t.Fatalf("server JSON includes the OpenAPI spec URL: %s", b)
+	}
+}
+
+// #230: two entries with the same URL, where only one sets headers, are two
+// servers. Before, the one with headers was dropped and insecure-transport
+// was reported at medium instead of high.
+func TestDiscoverKeepsSameURLEntryWithHeaders(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.json")
+	b := filepath.Join(dir, "b.json")
+	os.WriteFile(a, []byte(`{"mcpServers":{"a":{"url":"http://h.invalid/mcp"}}}`), 0o644)
+	os.WriteFile(b, []byte(`{"mcpServers":{"b":{"url":"http://h.invalid/mcp","headers":{"Authorization":"Bearer x-secret-230"}}}}`), 0o644)
+
+	servers, _, err := Discover([]string{a, b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(servers) != 2 {
+		t.Fatalf("servers = %+v, want a and b", servers)
+	}
+
+	rep, err := Run(context.Background(), Options{Paths: []string{a, b}, Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var high bool
+	for _, f := range rep.Findings {
+		if f.Rule == "insecure-transport" && f.Server == "b" && f.Severity == SevHigh {
+			high = true
+		}
+	}
+	if !high {
+		t.Errorf("no high insecure-transport finding for b: %+v", rep.Findings)
+	}
+	var text, js bytes.Buffer
+	rep.WriteText(&text, TextOptions{Verbose: true})
+	if err := rep.WriteJSON(&js); err != nil {
+		t.Fatal(err)
+	}
+	var sarif bytes.Buffer
+	if err := rep.WriteSARIF(&sarif); err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{"text": text.String(), "json": js.String(), "sarif": sarif.String()} {
+		if strings.Contains(out, "x-secret-230") {
+			t.Errorf("%s output contains the header value:\n%s", name, out)
+		}
+	}
+}
+
+func TestServerIdentityHeaderNamesNotValues(t *testing.T) {
+	base := Server{Transport: "http", URL: "http://h.invalid/mcp"}
+	withAuth := base
+	withAuth.Headers = map[string]string{"Authorization": "Bearer one"}
+	otherValue := base
+	otherValue.Headers = map[string]string{"authorization": "Bearer two"}
+	if base.identity() == withAuth.identity() {
+		t.Error("an entry with headers must not share the identity of one without")
+	}
+	if withAuth.identity() != otherValue.identity() {
+		t.Error("same header names (any case, any value) should still be one server")
+	}
+	if strings.Contains(withAuth.identity(), "Bearer") {
+		t.Error("identity must not include header values")
 	}
 }

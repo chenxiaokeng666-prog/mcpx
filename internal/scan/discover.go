@@ -58,10 +58,30 @@ func (s Server) identity() string {
 		sort.Strings(env)
 		return "stdio\x00" + s.Dir + "\x00" + s.Command + "\x00" + strings.Join(s.Args, "\x00") + "\x00\x00" + strings.Join(env, "\x00")
 	}
+	// Header names (never their values) are part of the identity too: an
+	// entry that sends Authorization must not be dropped behind one with the
+	// same URL and no headers, or insecure-transport rates the wrong one.
+	id := "http\x00" + s.URL + "\x00headers\x00" + headerNames(s.Headers)
 	if s.OpenAPISpec != "" {
-		return "http\x00" + s.URL + "\x00openapi-spec\x00" + s.OpenAPISpec
+		id += "\x00openapi-spec\x00" + s.OpenAPISpec
 	}
-	return "http\x00" + s.URL
+	return id
+}
+
+// headerNames lists the header names, lower-cased (HTTP header names are
+// case-insensitive), sorted and without duplicates.
+func headerNames(h map[string]string) string {
+	seen := make(map[string]bool, len(h))
+	names := make([]string, 0, len(h))
+	for k := range h {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if !seen[k] {
+			seen[k] = true
+			names = append(names, k)
+		}
+	}
+	sort.Strings(names)
+	return strings.Join(names, "\x00")
 }
 
 // ConfigFile is a client config location that was checked during discovery.

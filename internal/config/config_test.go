@@ -673,6 +673,24 @@ tracing:
 		// YAML escapes, so the loaded value really ends in CR or LF.
 		"trailing CR": `localhost:4318\r`,
 		"trailing LF": `localhost:4318\n`,
+		// #342: a query, a fragment, user info or a bad port also breaks
+		// every export.
+		"query":            "localhost:4318?x=1",
+		"fragment":         "localhost:4318#frag",
+		"user info":        "user:pw@localhost:4318",
+		"non-numeric port": "localhost:abc",
+		"empty port":       "localhost:",
+		"empty host":       ":4318",
+		"port zero":        "localhost:0",
+		"port too large":   "localhost:65536",
+		"signed port":      "localhost:+4318",
+		"unbracketed IPv6": "::1:4317",
+		"bare IPv6":        "::1",
+		"bad bracket":      "[collector]",
+		"open bracket":     "[::1",
+		// Brackets are only for an IPv6 literal, with or without a port.
+		"bracketed name with port": "[host]:80",
+		"bracketed IPv4 with port": "[1.2.3.4]:4317",
 	} {
 		t.Run("endpoint with "+name, func(t *testing.T) {
 			_, err := loadFromStringErr("servers:\n  - name: test\n    url: http://localhost:3001\ntracing:\n  enabled: true\n  endpoint: \"" + ep + "\"\n")
@@ -682,9 +700,14 @@ tracing:
 			if !strings.Contains(err.Error(), "tracing.endpoint") {
 				t.Errorf("error = %q, want it to name tracing.endpoint", err)
 			}
+			if strings.Contains(err.Error(), "pw@") || strings.Contains(err.Error(), "abc") || strings.Contains(err.Error(), "frag") {
+				t.Errorf("error echoes the endpoint value: %q", err)
+			}
 		})
 	}
-	for _, ep := range []string{"localhost:4318", "collector", "[::1]:4318"} {
+	for _, ep := range []string{"localhost:4318", "otel-collector:4317", "[::1]:4317", "127.0.0.1:65535", "collector.example.com:1",
+		// A host with no port is dialed on the exporter's default port.
+		"collector", "otel.example.com", "[::1]"} {
 		if _, err := loadFromStringErr("servers:\n  - name: test\n    url: http://localhost:3001\ntracing:\n  enabled: true\n  endpoint: \"" + ep + "\"\n"); err != nil {
 			t.Errorf("endpoint %q rejected: %v", ep, err)
 		}

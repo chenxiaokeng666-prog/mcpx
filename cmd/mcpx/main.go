@@ -332,6 +332,9 @@ func buildHandlerWith(cfg *config.Config, mc *metrics.Collector, ts *integrity.S
 // limiters carries rate-limit bucket state across reloads (nil: full buckets).
 func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger, mc *metrics.Collector, limiters *ratelimit.Keeper) http.Handler {
 	mc.SetServersRegistered(int64(len(cfg.Servers)))
+	for _, srv := range cfg.Servers {
+		mc.InitServerLatency(srv.Name)
+	}
 
 	// Build the health checker after the gateway: a stdio server is probed
 	// through the gateway's own client.
@@ -354,15 +357,24 @@ func assembleHandlerWith(cfg *config.Config, gw *proxy.Gateway, al *audit.Logger
 					hs.Probe = probe
 				}
 			}
+		} else if gw != nil {
+			// Probe with what the gateway built for this server: its TLS
+			// settings, and for openapi the REST API with its credentials.
+			// Reading the TLS files again here could fail where the gateway
+			// succeeded, during a CA rotation say, and the probe would then
+			// silently use the default transport (#243).
+			if srv.Transport == "openapi" {
+				hs.Probe = gw.OpenAPIProbe(srv.Name)
+			} else {
+				hs.Transport = gw.HealthTransport(srv.Name)
+			}
 		} else if srv.Transport == "openapi" {
-			// Probe the REST API itself, with its credentials and TLS
-			// settings; a build error here also failed proxy.New above.
+			// No gateway (its build failed and /mcp/ answers 503): build
+			// what the probe needs here, as before.
 			if api, err := proxy.NewOpenAPIServer(srv); err == nil {
 				hs.Probe = api.Probe
 			}
 		} else if t, err := proxy.BackendTransport(srv); err == nil && t != nil {
-			// Probe with the backend's own TLS settings; a TLS error here
-			// also failed proxy.New above, which reported it.
 			hs.Transport = t
 		}
 		if srv.Policy != nil {

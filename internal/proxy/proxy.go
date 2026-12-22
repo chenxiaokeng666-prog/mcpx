@@ -78,6 +78,13 @@ type Backend struct {
 	// secrets are what a redirect from this backend must not repeat to a
 	// client (query pairs and password of its URL); nil when there are none.
 	secrets *urlSecrets
+
+	// transport is the reverse proxy's transport for an http or sse backend
+	// (nil: the default one), and api the in-process server of an openapi
+	// backend. /health probes with them, so a server's TLS files are read
+	// once per build (#243).
+	transport http.RoundTripper
+	api       *openapi.Server
 }
 
 // replyFlushInterval is the reverse proxies' FlushInterval. It is a variable
@@ -196,6 +203,8 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 		switch sc.Transport {
 		case "http", "sse", "openapi":
 			var p *httputil.ReverseProxy
+			var api *openapi.Server
+			var transport http.RoundTripper
 			inProcess := sc.Transport == "openapi"
 			inject := sc.Headers
 			if sc.Transport == "openapi" {
@@ -208,6 +217,7 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 				if err != nil {
 					return nil, fmt.Errorf("server %q: %w", sc.Name, err)
 				}
+				api = srv
 				p = httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: "openapi.mcpx.internal"})
 				p.Transport = openapi.HandlerTransport{Handler: srv}
 				inject = nil
@@ -217,12 +227,13 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 					return nil, fmt.Errorf("parsing URL for server %q: %w", sc.Name, err)
 				}
 				p = httputil.NewSingleHostReverseProxy(target)
-				transport, err := BackendTransport(sc)
+				t, err := BackendTransport(sc)
 				if err != nil {
 					return nil, fmt.Errorf("server %q: tls: %w", sc.Name, err)
 				}
-				if transport != nil {
-					p.Transport = transport
+				if t != nil {
+					p.Transport = t
+					transport = t
 				}
 			}
 			// The stdlib flushes text/event-stream bodies immediately; the
@@ -289,7 +300,8 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 			// ModifyResponse feeds the circuit breaker (5xx = failure),
 			// inspects tools/list and applies the size limits.
 			p.ModifyResponse = g.modifyResponse
-			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: sc.URL, Proxy: p, Config: sc, secrets: newURLSecrets(sc.URL)}
+			g.servers[sc.Name] = &Backend{Name: sc.Name, URL: sc.URL, Proxy: p, Config: sc, secrets: newURLSecrets(sc.URL),
+				transport: transport, api: api}
 		case "stdio":
 			if sm == nil {
 				return nil, fmt.Errorf("server %q: stdio transport requires a stdio manager", sc.Name)
@@ -336,6 +348,26 @@ func New(cfg *config.Config, pe *policy.Engine, al *audit.Logger, ts *integrity.
 func (g *Gateway) StdioProbe(name string) func(context.Context) error {
 	if b, ok := g.servers[name]; ok && b.Stdio != nil {
 		return b.Stdio.Probe
+	}
+	return nil
+}
+
+// HealthTransport returns the transport the gateway built for the http or sse
+// server name, with its TLS settings, for /health to probe with. It is nil
+// for the default transport and for any other server.
+func (g *Gateway) HealthTransport(name string) http.RoundTripper {
+	if b, ok := g.servers[name]; ok && b.Proxy != nil && b.api == nil {
+		return b.transport
+	}
+	return nil
+}
+
+// OpenAPIProbe returns the probe of the REST API behind the openapi server
+// name, using the in-process server the gateway routes to (its credentials
+// and TLS settings), or nil when name is not an openapi server.
+func (g *Gateway) OpenAPIProbe(name string) func(context.Context) error {
+	if b, ok := g.servers[name]; ok && b.api != nil {
+		return b.api.Probe
 	}
 	return nil
 }
@@ -429,6 +461,9 @@ func (g *Gateway) bodyFailed(info *reqInfo) {
 func (g *Gateway) setBreakerMetric(server string, br *breaker.Breaker) {
 	if g.metrics != nil {
 		g.metrics.SetBreakerState(server, int64(br.State()))
+		// Read the state again at scrape time, so a cooldown that ends with
+		// no request in flight still moves the gauge off open (#286).
+		g.metrics.SetBreakerStateFunc(server, func() int64 { return int64(br.ReportedState()) })
 	}
 }
 

@@ -6,20 +6,44 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+This release adds `mcpx suggest`, hidden-text checks for Unicode variation selectors in `mcpx scan`, an MCPX015 finding for plain-HTTP OpenAPI spec URLs, Prometheus alert rules, and a batch of fixes to OpenAPI loading, metrics, OAuth discovery and reloads. Read "Upgrading from 0.4.x" before you update a gateway that exports traces.
+
+### Upgrading from 0.4.x
+
+Two changes can stop a config that worked on 0.4.0 from loading.
+
+- **`tracing.endpoint` must be a plain `host:port`.** A value such as `http://localhost:4318`, `localhost:4318/v1/traces`, or one with spaces or line breaks now fails the config load. On 0.4.0 it started, but every trace export failed. Fix: use `localhost:4318`, and set `tracing.insecure: false` if the collector needs HTTPS. A rejected reload keeps the running config (#299).
+
+- **`auth.oauth.resource` must be an absolute URL with a host and no userinfo.** A value such as `urn:mcpx` or `https://user@example.com/mcp` now fails the load (#228).
+
+Scan results can change too: MCPX001 now catches variation-selector and other hidden-Unicode tricks (#325), and MCPX015 reports plain-HTTP OpenAPI spec URLs at medium (#231). A CI job running `mcpx scan --fail-on medium` that passed on 0.4.0 can fail on 0.5.0 for a real finding; check the new findings before you raise the threshold.
+
+Two things to check if you run mcpx in front of an OpenAPI backend or a Prometheus setup. Delimited query arrays (`pipeDelimited`, `spaceDelimited`) now repeat values when the spec sets `explode: true`, spaces in query values go upstream as `%20` instead of `+`, and an empty array is left out instead of sent as `ids=`; a backend that relied on the old form should be tested (#341). If you copied `deploy/prometheus/alerts.yml`, update `McpxBackendBreakerOpen` to use `min_over_time(mcpx_breaker_state[1m]) == 1`, since `mcpx_breaker_state` can now read `2` (half-open) on a scrape after the cooldown (#286). Other behaviour changes are listed under Fixed.
+
 ### Added
 
+- `mcpx scan`: MCPX001 now detects and decodes suspicious Unicode variation selector runs (`U+FE00–U+FE0F`, `U+E0100–U+E01EF`) and lone `U+E0100–U+E01EF` selectors spread across Han characters, checking the decoded text with the other scan rules, while leaving a single `U+FE00–U+FE0F` (such as emoji + `U+FE0F`) and normal CJK IVS unflagged. It also flags invisible math operators (`U+2061–U+2064`) and Hangul fillers (`U+115F`, `U+1160`, `U+3164`) (#325).
 - `mcpx suggest --audit <file> [--since 30d] [--config mcpx.yaml]` reads the audit log and ranks tools per server by calls, denials and errors, lists `allow_tools` entries that were never called, and prints a suggested `allow_tools` block per server. It only reads files and never edits the config. See `docs/suggest.md` (#312).
 
 - Prometheus alert rules for gateway availability, backend circuit breakers, 5xx ratios, policy denial spikes, authentication failures, DLP findings and slow requests. The observability Compose demo loads the rules automatically; `docs/observability.md` documents thresholds and loading them into an existing Prometheus. A Go test checks alert metric names against the collector output (#212).
 
-- `mcpx scan`: MCPX015 reports remote, non-loopback HTTP OpenAPI spec URLs as separate medium-severity findings, regardless of backend headers. OpenAPI backends that differ only by spec URL are listed separately even when their backend `url` is unset, and `--fail-on medium` now fails for a plain-HTTP spec. Finding evidence contains only the scheme and host.
+- `mcpx scan`: MCPX015 reports remote, non-loopback HTTP OpenAPI spec URLs as separate medium-severity findings, regardless of backend headers. OpenAPI backends that differ only by spec URL are listed separately even when their backend `url` is unset, and `--fail-on medium` now fails for a plain-HTTP spec. Finding evidence contains only the scheme and host (#231).
 
 ### Fixed
 
+- `mcpx scan`: two config entries with the same URL are no longer merged when their header names differ, so an entry that sends `Authorization` is scanned (and rated high by `insecure-transport`) instead of being dropped behind one with no headers. Only header names count; values are never compared or shown (#230).
+- Latency histograms now expose every bucket, including `+Inf`, plus sum and count at zero for configured servers at startup and on successful reloads (#290, histogram portion). Existing observations survive reloads, and rejected reloads leave histogram samples unchanged. A server first observed at runtime also gets every bucket, preventing gaps when its first requests are slow. Other labelled counters remain lazy.
+- `mcpx scan`: MCPX008 icon exemption now caps total printable ASCII text (runs of 8+ characters) across non-pixel metadata chunks (PNG non-image chunks, JPEG `COM`/`APPn`, all GIF extensions, WebP non-image chunks) at 512 bytes (#324).
+- `tracing.endpoint` with a port must now be `host:port` with a non-empty host and a numeric port from 1 to 65535. A query, fragment, user info, an empty or non-numeric port, a port out of range, or an unbracketed IPv6 address is rejected at load time instead of breaking every OTLP export; the error does not echo the value. A bare host with no port (`collector`, `[::1]`) still loads, so the exporter's default port keeps working (#342).
+- `mcpx_breaker_state` is now computed at scrape time: an open breaker whose cooldown has passed reports `2` (half-open) even when no request has reached the backend since, so `McpxBackendBreakerOpen` no longer keeps firing on an idle backend. A scrape never changes the breaker. The shipped `McpxBackendBreakerOpen` rule now uses `min_over_time(mcpx_breaker_state[1m]) == 1`, so a down backend that keeps getting traffic still alerts even though scrapes between a cooldown and the next failed probe read `2`; update copies of the rule (#286).
 - OpenAPI query array parameters with `style: pipeDelimited` or `style: spaceDelimited` now join values with `|` or a space instead of a comma (#293).
+- OpenAPI `pipeDelimited` and `spaceDelimited` query arrays now keep an `explode: true` set in the spec (values are repeated, as for `form`); `explode` still defaults to `false` when the spec does not set it. Spaces in query values are sent as `%20` instead of `+`, so `spaceDelimited` gives `ids=1%202`. An empty array with a delimited or `form` `explode: false` style is now omitted, as the exploded form already was, instead of being sent as `ids=` (#341).
 
 - A `tracing.endpoint` that is not a plain `host:port`, such as `http://localhost:4318`, `localhost:4318/v1/traces` or a value with spaces or line breaks, now fails the config load with an error that shows the `host:port` form. Such a config started before, but every trace export failed. **Upgrade note:** remove any `http://` or `https://`, path, spaces or line breaks from `tracing.endpoint` (use `tracing.insecure: false` for HTTPS), or the gateway will not start; a rejected reload keeps the running config (#299).
 
+- `/health` now probes an http, sse or openapi server with the transport and REST API client the gateway built for it, instead of reading the server's TLS files a second time and ignoring an error. A CA or client certificate file removed or replaced during a reload (a CA rotation) no longer makes `/health` fall back to the default transport and report a working server as unhealthy until the next reload (#243).
 - `uptime` in `/health` no longer goes back to zero on a config reload. It now counts from the process start, like `mcpx_uptime_seconds` in `/metrics` (#298).
 
 - `mcpx scan` no longer reports MCPX008 for a tool icon (`icons[].src` of the tool's top-level `icons` array) that is a real inline image: a data URI or base64 that fully decodes as a PNG, JPEG or GIF, or is a well-formed WebP container, with no run of 200+ printable characters, or an SVG. The declared MIME type is not trusted, images over 1 MiB are still reported, and the same blob in any other field is flagged. SVG text is still checked by the other rules (tags removed, character references decoded in text and attributes, Unicode spaces normalised) and its own opaque blobs are reported. The text-run check is a heuristic: data hidden in pixel data or metadata below it is not detected (#308).
@@ -842,7 +866,8 @@ backends. Single static binary, single YAML config.
 - Structured JSON audit logging with `X-Request-ID` correlation.
 - CORS support and hot config reload (SIGHUP + `-watch`).
 
-[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/rohitgollarahalli/mcpx/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/rohitgollarahalli/mcpx/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/rohitgollarahalli/mcpx/releases/tag/v0.2.0

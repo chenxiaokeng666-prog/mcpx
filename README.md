@@ -6,7 +6,6 @@ One Go binary. No account, API key or LLM needed.</p>
 <p align="center">
 <a href="https://github.com/rohitgollarahalli/mcpx/actions/workflows/ci.yml"><img src="https://github.com/rohitgollarahalli/mcpx/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
 <a href="https://github.com/rohitgollarahalli/mcpx/releases/latest"><img src="https://img.shields.io/github/v/release/rohitgollarahalli/mcpx?sort=semver" alt="Release"></a>
-<a href="https://goreportcard.com/report/github.com/rohitgollarahalli/mcpx"><img src="https://goreportcard.com/badge/github.com/rohitgollarahalli/mcpx" alt="Go Report Card"></a>
 <a href="https://scorecard.dev/viewer/?uri=github.com/rohitgollarahalli/mcpx"><img src="https://api.securityscorecards.dev/projects/github.com/rohitgollarahalli/mcpx/badge" alt="OpenSSF Scorecard"></a>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License"></a>
 </p>
@@ -121,7 +120,7 @@ All pages are listed in [docs/README.md](docs/README.md).
 
 ## Contributing
 
-[CONTRIBUTING.md](CONTRIBUTING.md) covers setup, the checks to run and how PRs are reviewed. Please follow the [Code of Conduct](CODE_OF_CONDUCT.md). Good places to start:
+[CONTRIBUTING.md](CONTRIBUTING.md) covers setup, the checks to run and how PRs are reviewed. Please follow the [Code of Conduct](CODE_OF_CONDUCT.md), and if you use AI tools, the [AI policy](AI_POLICY.md). Good places to start:
 
 - [Good first issues](https://github.com/rohitgollarahalli/mcpx/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 - [Help wanted](https://github.com/rohitgollarahalli/mcpx/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
